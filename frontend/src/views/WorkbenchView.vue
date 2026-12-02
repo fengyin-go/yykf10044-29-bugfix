@@ -86,9 +86,17 @@
       </form>
     </div>
 
+    <div v-if="meta.key === 'soil'">
+      <SoilConfirmPanel :tick="panelTick" @changed="reload" />
+    </div>
+    <div v-else-if="meta.key === 'fertilizer'">
+      <FertilizerPanel :tick="panelTick" @changed="reload" />
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
-      <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
+      <span v-if="infoMessage" class="info-text" data-testid="info-message">{{ infoMessage }}</span>
+      <span v-if="errorMessage" class="error-text" data-testid="error-message">{{ errorMessage }}</span>
     </footer>
   </section>
 </template>
@@ -97,6 +105,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  confirmSoilSample,
   createEntry,
   downloadEntries,
   listEntries,
@@ -104,12 +113,17 @@ import {
   runAction as applyAction,
 } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
+import FertilizerPanel from './FertilizerPanel.vue'
+import SoilConfirmPanel from './SoilConfirmPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const infoMessage = ref('')
+// 领域面板（土样办理 / 凭据配肥）与主表格之间的刷新信号。
+const panelTick = ref(0)
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
@@ -137,6 +151,7 @@ function resetFilters() {
 
 async function exportRows() {
   errorMessage.value = ''
+  infoMessage.value = ''
   try {
     await downloadEntries(meta.key, filters.value)
   } catch (error) {
@@ -147,12 +162,14 @@ async function exportRows() {
 function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
   errorMessage.value = ''
+  infoMessage.value = ''
   showCreate.value = true
 }
 
 async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
+  infoMessage.value = ''
   try {
     const result = await createEntry(meta.key, createValues.value)
     if (!result.ok) throw new Error(result.message)
@@ -167,7 +184,25 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  infoMessage.value = ''
   try {
+    // 施肥确认必须拿样本凭据在下方面板核对，防止跳过样地与凭据校验。
+    if (meta.key === 'fertilizer' && action === '确认施肥') {
+      errorMessage.value = '请在下方「样本凭据核对与配肥办理」面板粘贴凭据后确认配肥'
+      return
+    }
+    // 土壤样本确认是一笔带办理号的落盘办理：存储写满会明确失败，不留假确认。
+    if (meta.key === 'soil' && action === '确认样本') {
+      const result = confirmSoilSample(Number(row.id))
+      panelTick.value += 1
+      await reload()
+      if (!result.ok) {
+        errorMessage.value = `${result.message}（办理号 ${result.办理号}，凭据已标记为失败旧凭据）`
+        return
+      }
+      infoMessage.value = result.message
+      return
+    }
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
@@ -185,6 +220,7 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    panelTick.value += 1
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }

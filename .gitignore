@@ -94,3 +94,6 @@ desktop.ini
 
 # Vite 时间戳
 *.timestamp-*.mjs
+
+# 土样场景测试的 esbuild 临时打包产物
+frontend/scripts/.*.mjs

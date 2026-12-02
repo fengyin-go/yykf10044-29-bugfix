@@ -1,7 +1,34 @@
 import { MODULE_BY_KEY } from '@/data/modules'
-import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
+import { StorageFullError, allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+
+// 土样确认办理、凭据核对与配肥的统一服务入口（土壤样本 / 施肥记录两个页面共用）。
+export {
+  confirmFertilizer,
+  confirmSoilSample,
+  exportCredential,
+  handlingApplied,
+  listApplications,
+  listPlotChecks,
+  listSoilConfirmTx,
+  parseCredential,
+  registerPlotCheck,
+  reloadLedgers,
+  soilStatus,
+  verifyCredential,
+} from '@/domain/soil-fertility'
+export { StorageFullError, reloadCache, setFailWrites, writesFailing } from '@/data/local-store'
+export type {
+  ConfirmFertilizerResult,
+  ConfirmSoilResult,
+} from '@/domain/soil-fertility'
+export type {
+  CredentialCheck,
+  FertilizerApplication,
+  SoilConfirmTx,
+  SoilCredential,
+} from '@/data/types'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -44,7 +71,14 @@ export function createEntry(key: string, values: Record<string, string>): Action
     pending: true,
     abnormal: false,
   }
-  saveRows(key, [...rows, entry])
+  try {
+    saveRows(key, [...rows, entry])
+  } catch (error) {
+    if (error instanceof StorageFullError) {
+      return { ok: false, message: `${error.message}，${meta.entity}登记未保存，请清出空间后重试` }
+    }
+    return { ok: false, message: error instanceof Error ? error.message : '登记未保存' }
+  }
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
@@ -75,7 +109,16 @@ export function runAction(key: string, id: number, action: string): ActionResult
   }
   const next = [...rows]
   next[index] = updated
-  saveRows(key, next)
+  try {
+    // saveRows 先落盘后改缓存：存储写满时抛 StorageFullError，
+    // 内存里的状态保持原样，列表与重开详情都不会出现「假确认」。
+    saveRows(key, next)
+  } catch (error) {
+    if (error instanceof StorageFullError) {
+      return { ok: false, message: `${error.message}，${meta.entity}状态未变更，仍为「${rows[index].status}」` }
+    }
+    return { ok: false, message: error instanceof Error ? error.message : '状态未保存' }
+  }
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 
